@@ -2,9 +2,13 @@
   "name": "nutrajun-backend",
   "version": "1.0.0",
   "main": "index.js",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "nodemon index.js",
+    "start": "node index.js",
+    "dev": "nodemon index.js",
     "test:customer-product-pagination": "node scripts/check-customer-product-pagination.js",
     "import:reviews": "node scripts/import-reviews.js"
   },
