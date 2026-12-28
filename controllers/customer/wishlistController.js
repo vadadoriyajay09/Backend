@@ -58,7 +58,7 @@ exports.getWishlist = async (req, res, next) => {
     const customerId = req.user._id;
 
     const wishlist = await Wishlist.findOne({ customer: customerId })
-      .populate("items.product");
+      .populate("items.product", "-reviews");
 
     // Format response to match frontend expectations
     const products = wishlist && wishlist.items ? wishlist.items.map(item => item.product).filter(Boolean) : [];

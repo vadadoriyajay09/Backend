@@ -44,6 +44,10 @@ module.exports = (err, req, res, next) => {
     err = new ErrorHandler(`Validation error: ${errors.join(" | ")}`, 400);
   }
 
+  const status = err.status || err.statusCode || err.code;
+  err.code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
+  if (err.code >= 500) err.message = "The request could not be completed.";
+  if (err.code === 413) err.message = "Request too large.";
   res.status(err.code).json({
     code: err.code,
     success: false,

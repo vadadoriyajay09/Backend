@@ -116,7 +116,7 @@ module.exports.getAllProductsCustomer = async (req, res, next) => {
 
     const productType = req.query.productType;
     const normalizedPage = parsePositiveInt(page_no ?? page, 1);
-    const normalizedItemsPerPage = parsePositiveInt(items_per_page ?? perPage ?? limit, 10);
+    const normalizedItemsPerPage = Math.min(1000, parsePositiveInt(items_per_page ?? perPage ?? limit, 10));
 
     if (productType === undefined) {
       return res.status(StatusCodes.BAD_REQUEST).json({
@@ -132,7 +132,7 @@ module.exports.getAllProductsCustomer = async (req, res, next) => {
       });
     }
 
-    let filter = {};
+    let filter = { status: 1 };
 
     filter.inquiry = Number(productType);
 
@@ -178,33 +178,14 @@ module.exports.getAllProductsCustomer = async (req, res, next) => {
       ];
     }
 
-    filter.status = Number(status);
+    filter.status = 1;
 
     const skip = (normalizedPage - 1) * normalizedItemsPerPage;
     const deterministicSort = { createdAt: -1, _id: -1 };
     const matchStage = { $match: filter };
-    const dedupeStage = {
-      $group: {
-        _id: "$_id",
-        doc: { $first: "$$ROOT" },
-      },
-    };
-
     const [products, totalCountResult] = await Promise.all([
-      Product.aggregate([
-        matchStage,
-        { $sort: deterministicSort },
-        dedupeStage,
-        { $replaceRoot: { newRoot: "$doc" } },
-        { $sort: deterministicSort },
-        { $skip: skip },
-        { $limit: normalizedItemsPerPage },
-      ]),
-      Product.aggregate([
-        matchStage,
-        dedupeStage,
-        { $count: "total_items" },
-      ]),
+      Product.aggregate([matchStage, { $sort: deterministicSort }, { $skip: skip }, { $limit: normalizedItemsPerPage }]),
+      Product.aggregate([matchStage, { $count: "total_items" }]),
     ]);
 
     const totalCount = totalCountResult[0]?.total_items || 0;
@@ -258,20 +239,8 @@ module.exports.addReviewCustomer = async (req, res, next) => {
       };
     }
 
-    // Attach profile_photo if available
-    let customerPhoto = user_detail.profile_photo || req.user?.profile_photo || "";
-    const customerId = req.user?._id || req.body.customer_id;
-    if (!customerPhoto && customerId) {
-      try {
-        const foundCustomer = await Customer.findById(customerId).select("profile_photo name");
-        if (foundCustomer?.profile_photo) {
-          customerPhoto = foundCustomer.profile_photo;
-        }
-      } catch (e) {
-        // ignore
-      }
-    }
-    user_detail.profile_photo = customerPhoto;
+    user_detail = { name: req.user.name || user_detail.name, email: req.user.email,
+      country: user_detail.country, profile_photo: req.user.profile_photo || "" };
 
     if (!rating || !comment || !user_detail?.name) {
       return next(
@@ -301,15 +270,7 @@ module.exports.addReviewCustomer = async (req, res, next) => {
 
     // Check if user already reviewed
     const existingIndex = product.reviews.findIndex((rev) => {
-      const existingName = rev.user_detail?.name?.toString()?.toLowerCase();
-      const currentName = user_detail?.name?.toString()?.toLowerCase();
-      const existingEmail = rev.user_detail?.email?.toString()?.toLowerCase();
-      const currentEmail = user_detail?.email?.toString()?.toLowerCase();
-
-      return (
-        (existingEmail && currentEmail && existingEmail === currentEmail) ||
-        (existingName && currentName && existingName === currentName)
-      );
+      return rev.user_detail?.email && rev.user_detail.email.toLowerCase() === req.user.email.toLowerCase();
     });
 
     const reviewObj = {

@@ -41,8 +41,9 @@ const uploadGalleryFiles = uploadFile("gallery").fields([
 ]);
 
 //Auth
-router.post("/admin/auth/send-otp", adminAuthController.sendAdminLoginOTP);
-router.post("/admin/auth/login", adminAuthController.loginAdmin);
+const { limit } = require("../middleware/storefront");
+router.post("/admin/auth/send-otp", limit(3, 10), adminAuthController.sendAdminLoginOTP);
+router.post("/admin/auth/login", limit(5, 10), adminAuthController.loginAdmin);
 
 //Product 
 router.post("/admin/product/create", protectRoute, allowAccess(["admin"]), uploadProductFiles, adminProductController.createProduct)
@@ -81,7 +82,7 @@ router.get("/admin/dashboard/summary", protectRoute, allowAccess(["admin"]), adm
 router.get("/admin/dashboard/chart", protectRoute, allowAccess(["admin"]), adminDashboardController.getDashboardChart);
 router.get("/admin/dashboard/order-summary", protectRoute, allowAccess(["admin"]), adminDashboardController.getOrderSummary);
 router.get("/admin/dashboard/today-orders", protectRoute, allowAccess(["admin"]), adminDashboardController.getTodayOrders);
-router.get("/admin/dashboard/coupon-orders", adminDashboardController.getAllCouponsAnalytics);
+router.get("/admin/dashboard/coupon-orders", protectRoute, allowAccess(["admin"]), adminDashboardController.getAllCouponsAnalytics);
 
 //Blog
 router.post("/admin/blog/create", protectRoute, allowAccess(["admin"]), uploadBlogPhotos, adminBlogController.createBlog)
@@ -95,7 +96,7 @@ router.delete("/admin/blog/delete/:id", protectRoute, allowAccess(["admin"]), ad
 //Coupon
 router.post("/admin/coupon/create", protectRoute, allowAccess(["admin"]), adminCouponController.createCoupon)
 router.get("/admin/coupon/all", protectRoute, allowAccess(["admin"]), adminCouponController.getAllCoupons)
-router.get("/admin/coupon/analytics/:id", adminCouponController.getCouponAnalyticsById)
+router.get("/admin/coupon/analytics/:id", protectRoute, allowAccess(["admin"]), adminCouponController.getCouponAnalyticsById)
 router.get("/admin/coupon/one/:id", protectRoute, allowAccess(["admin"]), adminCouponController.getCouponById)
 router.put("/admin/coupon/update/:id", protectRoute, allowAccess(["admin"]), adminCouponController.updateCoupon)
 router.put("/admin/coupon/edit/:id", protectRoute, allowAccess(["admin"]), adminCouponController.updateCoupon)
@@ -134,7 +135,7 @@ router.delete("/admin/gallery/delete/:id", protectRoute, allowAccess(["admin"]),
 router.put("/admin/gallery/edit/:id", protectRoute, allowAccess(["admin"]), uploadGalleryFiles, galleryController.editGalleryImage);
 
 // POST: Generate Shipping Label
-router.post("/admin/order/label/:orderId", async (req, res) => {
+router.post("/admin/order/label/:orderId", protectRoute, allowAccess(["admin"]), async (req, res) => {
   try {
     const { orderId } = req.params;
     const { tracking_Id, delivery_partner, weight } = req.body;

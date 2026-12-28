@@ -143,4 +143,5 @@ const productSchema = new mongoose.Schema({
   updated_at: { type: Date, default: Date.now },
 });
 
+productSchema.index({ status: 1, inquiry: 1, createdAt: -1, _id: -1 });
 module.exports = mongoose.model("Product", productSchema);

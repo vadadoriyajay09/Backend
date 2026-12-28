@@ -1,3 +1,4 @@
+const { addressError, shippingRules } = require("../../utils/shipping");
 const { StatusCodes } = require("http-status-codes");
 const ErrorHandler = require("../../middleware/errorHandler");
 const Customer = require("../../models/customerModel");
@@ -8,7 +9,7 @@ const { sanitizeBlogForResponse } = require("../../utils/blogContentSanitizer");
 module.exports.getCustomerData = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const customer = await Customer.findById(id)
+    const customer = await Customer.findById(id).select("-fcmToken")
 
     if (!customer) {
       return next(new ErrorHandler("Customer not found", StatusCodes.NOT_FOUND));
@@ -29,10 +30,25 @@ module.exports.getCustomerData = async (req, res, next) => {
 module.exports.updateCustomerData = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const updatedData = req.body;
+    const updatedData = {};
+    for (const key of ["name", "mobile_number", "profile_photo", "addresses"]) {
+      if (Object.hasOwn(req.body, key)) updatedData[key] = req.body[key];
+    }
+    if (req.body.email && req.body.email !== req.user.email)
+      return next(new ErrorHandler("Email changes require separate verification.", 400));
+    if (updatedData.addresses !== undefined && !Array.isArray(updatedData.addresses))
+      return next(new ErrorHandler("Invalid address list.", 400));
+    if (Array.isArray(updatedData.addresses)) {
+      for (const address of updatedData.addresses) {
+        const issue = addressError(address);
+        if (issue) return next(new ErrorHandler(issue, StatusCodes.BAD_REQUEST));
+        address.country = shippingRules(address.country).country;
+        address.pincode = (address.pincode ?? address.zipcode ?? "").trim();
+      }
+    }
 
     const customer = await Customer.findByIdAndUpdate(id, updatedData, {
-      new: true,
+      new: true, projection: { fcmToken: 0 },
       runValidators: true,
     });
 
@@ -55,7 +71,7 @@ module.exports.updateCustomerData = async (req, res, next) => {
 module.exports.checkProfileCompletion = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const customer = await Customer.findById(id);
+    const customer = await Customer.findById(id).select("-fcmToken");
 
     if (!customer) {
       return next(new ErrorHandler("Customer not found", StatusCodes.NOT_FOUND));

@@ -3,13 +3,14 @@ const { GetObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { getRailwayS3, getRailwayBucket } = require("../utils/s3");
 
+const { variant } = require("../utils/imageVariants");
 const router = express.Router();
+router.use(require("../middleware/storefront").limit(300));
 
 const PRESIGN_EXPIRES_SECONDS = 3600;
 
 // GET /media/Nutrajun/<folder>/<file>
-// Redirects to a short-lived presigned URL on the private Railway Bucket.
-// The object itself is never downloaded or streamed through this server.
+// Public image variants use a bounded cache. Originals use short-lived signed redirects.
 router.get("/*", async (req, res) => {
   const key = req.params[0];
 
@@ -17,6 +18,19 @@ router.get("/*", async (req, res) => {
     return res.status(404).json({ success: false, message: "Not found" });
   }
 
+  if (!/^Nutrajun\/(products?|banners?|category-banner|offer-banner|blog-photo|gallery|reviews)\//.test(key))
+    return res.sendStatus(404);
+  res.set("Cross-Origin-Resource-Policy", "cross-origin");
+  if (req.query.w) {
+    try {
+      const buffer = await variant(key, Number(req.query.w));
+      if (buffer) {
+        const immutable = /\/\d{13}-/.test(key);
+        return res.set("Cache-Control", immutable ? "public, max-age=2592000, immutable" : "public, max-age=3600")
+          .type("image/webp").send(buffer);
+      }
+    } catch { /* Serve the original when a source image cannot be converted. */ }
+  }
   try {
     const url = await getSignedUrl(
       getRailwayS3(),

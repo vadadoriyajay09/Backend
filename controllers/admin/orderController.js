@@ -1,3 +1,4 @@
+const { formatShipping } = require("../../utils/formatShipping");
 const { StatusCodes } = require("http-status-codes");
 const exceljs = require("exceljs");
 const ErrorHandler = require("../../middleware/errorHandler");
@@ -356,7 +357,7 @@ module.exports.downloadOrderExcel = async (req, res, next) => {
           orderID: order.orderID,
           customer: order.customer ? order.customer.toString() : "Walk-in Customer",
           date: order.createdAt.toISOString().split("T")[0],
-          shippingAddress: `${order.shipping_address.address_line_1}, ${order.shipping_address.address_line_2}, ${order.shipping_address.city}, ${order.shipping_address.state}, ${order.shipping_address.pincode}`,
+          shippingAddress: formatShipping(order.shipping_address),
           product: item.product?.name || "Unknown",
           quantity: item.quantity,
           item_price: item.price?.item_price || 0,

@@ -1,3 +1,4 @@
+const { locality } = require("../utils/formatShipping");
 const { StatusCodes } = require("http-status-codes");
 const razorpay = require("../utils/razorpayClient");
 const ErrorHandler = require("../middleware/errorHandler");
@@ -26,7 +27,7 @@ module.exports.checkPaymentStatus = async (req, res, next) => {
   } catch (error) {
     next(
       new ErrorHandler(
-        error.error.description,
+        error.error?.description || "Unable to check payment.",
         StatusCodes.INTERNAL_SERVER_ERROR
       )
     );
@@ -89,9 +90,7 @@ module.exports.generateInvoicePDF = (order, callback) => {
                 ${customer_details?.name || ""}<br>
                 ${shipping_address?.address_line_1 || ""}<br>
                 ${shipping_address?.address_line_2 || ""}<br>
-                ${shipping_address?.city || ""}, ${
-    shipping_address?.state || ""
-  } - ${shipping_address?.pincode || ""}
+                ${locality(shipping_address)}
               </address>
             </div>
             <div class="col-xs-6 text-right">
@@ -100,9 +99,7 @@ module.exports.generateInvoicePDF = (order, callback) => {
                 ${customer_details?.name || ""}<br>
                 ${shipping_address?.address_line_1 || ""}<br>
                 ${shipping_address?.address_line_2 || ""}<br>
-                ${shipping_address?.city || ""}, ${
-    shipping_address?.state || ""
-  } - ${shipping_address?.pincode || ""}
+                ${locality(shipping_address)}
               </address>
             </div>
           </div>

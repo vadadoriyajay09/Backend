@@ -1,3 +1,5 @@
+const { addressError, shippingRules } = require("../../utils/shipping");
+const { formatShipping } = require("../../utils/formatShipping");
 const { StatusCodes } = require("http-status-codes");
 const Order = require("../../models/orderModel");
 const ErrorHandler = require("../../middleware/errorHandler");
@@ -7,7 +9,7 @@ const Product = require("../../models/productModel");
 const { sendPlacedOrderMail, sendPaymentStatusMail } = require("../emailController");
 const Coupon = require("../../models/couponModel");
 const Cart = require("../../models/cartModel");
-const { getActiveDiscountedPrice } = require("../../utils/offerHelper");
+const { activeOffers } = require("../../utils/offerHelper");
 
 const isComboProduct = (item) => {
   if (!item) return false;
@@ -16,19 +18,42 @@ const isComboProduct = (item) => {
   return /combo/i.test(name) || /combo/i.test(sku);
 };
 
+function existingCheckout(order, res) {
+  if (order.payment.payment_status !== "Pending") return res.status(409).json({ message: "Check your order history before retrying." });
+  const details = order.payment.payment_details;
+  return res.json({ success: true, data: order, razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+    razorpayOrder: { id: details.razorpay_order_id, amount: details.razorpay_amount, currency: "INR" } });
+}
+
 module.exports.placeOrder = async (req, res, next) => {
   try {
     const { customer, customer_details, items, shipping_address, coupon_id, notes } = req.body;
 
-    if (!items || items.length === 0) {
+    const key = req.get("Idempotency-Key");
+    if (key && !/^[a-f0-9-]{36}$/i.test(key)) return next(new ErrorHandler("Invalid checkout key.", 400));
+    const checkoutKey = key && req.id + ":" + key;
+    if (checkoutKey) {
+      const previous = await Order.findOne({ checkoutKey, customer: req.id });
+      if (previous) return existingCheckout(previous, res);
+    }
+    if (!Array.isArray(items) || !items.length || items.length > 100 ||
+        items.some(item => typeof item?.product !== "string" || !/^[a-f0-9]{24}$/i.test(item.product))) {
       return next(new ErrorHandler("Items are required", StatusCodes.BAD_REQUEST));
     }
 
-    if (!customer_details?.email || !customer_details?.name || !customer_details?.phone) {
+    if (![customer_details?.email, customer_details?.name, customer_details?.phone].every(v =>
+        typeof v === "string" && v.trim() && v.length <= 254) ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_details.email) ||
+        (coupon_id && (typeof coupon_id !== "string" || !/^[a-f0-9]{24}$/i.test(coupon_id)))) {
       return next(
         new ErrorHandler("customer_details (name, email, phone) are required", StatusCodes.BAD_REQUEST)
       );
     }
+
+    const issue = addressError(shipping_address);
+    if (issue) return next(new ErrorHandler(issue, StatusCodes.BAD_REQUEST));
+    shipping_address.country = shippingRules(shipping_address.country).country;
+    shipping_address.pincode = (shipping_address.pincode ?? shipping_address.zipcode ?? "").trim();
 
     const customerId = customer != null ? customer : req.id;
     if (String(customerId) !== String(req.id)) {
@@ -53,8 +78,14 @@ module.exports.placeOrder = async (req, res, next) => {
 
     const populatedItems = [];
 
+    const ids = items.map(item => item.product);
+    const [products, priceFor] = await Promise.all([
+      Product.find({ _id: { $in: ids } }).lean(), activeOffers(ids)
+    ]);
+    const byId = new Map(products.map(product => [String(product._id), product]));
+    const requested = new Map();
     for (const it of items) {
-      const product = await Product.findById(it.product).lean();
+      const product = byId.get(it.product);
       if (!product) {
         return next(new ErrorHandler("Product not found", StatusCodes.NOT_FOUND));
       }
@@ -63,11 +94,18 @@ module.exports.placeOrder = async (req, res, next) => {
       const perProductShipping = Number(product.price?.shipping_charge || 0);
 
       // 1. Get dynamic offer discount (replaces old discounted_percentage)
-      const discountedVal = await getActiveDiscountedPrice(it.product, websitePrice);
+      const discountedVal = priceFor(it.product, websitePrice);
       const discount_per_unit = discountedVal !== null ? (websitePrice - discountedVal) : 0;
       const final_item_unit_price = websitePrice - discount_per_unit;
 
-      const qty = Number(it.quantity || 1);
+      const qty = Number(it.quantity);
+      const productKey = String(product._id);
+      const count = (requested.get(productKey) || 0) + qty;
+      if (!Number.isSafeInteger(qty) || qty < 1 || product.status !== 1 ||
+          !product.stock_availability || count > product.qty) {
+        return next(new ErrorHandler("Requested quantity unavailable. Please review your cart.", 409));
+      }
+      requested.set(productKey, count);
 
       // Keep track of base (item_price) and total savings (discount_amount)
       discount_amount += discount_per_unit * qty;
@@ -76,8 +114,8 @@ module.exports.placeOrder = async (req, res, next) => {
 
       populatedItems.push({
         product: it.product,
-        sku: it.sku,
-        size: it.size,
+        sku: product.sku,
+        size: { package_weight: product.product_details?.package_weight, number_of_piecces: product.product_details?.number_of_piecces },
         name: product.name,
         image_url: product.main_image,
         price: {
@@ -223,9 +261,10 @@ module.exports.placeOrder = async (req, res, next) => {
       return next(new ErrorHandler(rzpMsg, StatusCodes.BAD_REQUEST));
     }
 
-    const orderID = "ORD-" + Date.now();
+    const orderID = "ORD-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex");
 
     const newOrder = await Order.create({
+      checkoutKey,
       customer: customerId,
       customer_details,
       items: populatedItems,
@@ -263,6 +302,7 @@ module.exports.placeOrder = async (req, res, next) => {
     return res.status(StatusCodes.CREATED).json({
       success: true,
       message: "Order placed successfully",
+      razorpayKeyId: process.env.RAZORPAY_KEY_ID,
       razorpayOrder,
       data: newOrder,
     });
@@ -281,51 +321,72 @@ module.exports.verifyPaymentStatus = async (req, res, next) => {
       order_id,
     } = req.body;
 
-    const body = `${razorpay_order_id}|${razorpay_payment_id}`;
-    const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(body.toString())
-      .digest("hex");
+    if (![order_id, razorpay_order_id, razorpay_payment_id, razorpay_signature].every(v => typeof v === "string" && v) ||
+        !/^[0-9a-f]{64}$/.test(razorpay_signature)) return next(new ErrorHandler("Invalid payment details.", 400));
+    const filter = { _id: order_id, customer: req.id, "payment.payment_details.razorpay_order_id": razorpay_order_id };
+    const order = await Order.findOne(filter);
+    if (!order) return next(new ErrorHandler("Order not found.", 404));
+    const signature = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+      .update(razorpay_order_id + "|" + razorpay_payment_id).digest();
+    if (!crypto.timingSafeEqual(signature, Buffer.from(razorpay_signature, "hex")))
+      return next(new ErrorHandler("Payment verification failed.", 400));
+    if (order.payment.payment_status === "Paid" && order.payment.payment_details.razorpay_payment_id === razorpay_payment_id)
+      return res.json({ success: true, message: "Already verified." });
+    const payment = await razorpay.payments.fetch(razorpay_payment_id);
+    if (payment.id !== razorpay_payment_id) return next(new ErrorHandler("Payment not confirmed.", 409));
+    return await recordPayment(order, payment, res, next);
+  } catch (error) { next(error); }
+};
 
-    const isValid = expectedSignature === razorpay_signature;
+module.exports.paymentWebhook = async (req, res, next) => {
+  const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!secret) return res.sendStatus(404);
+  const signature = req.get("X-Razorpay-Signature") || "";
+  if (!Buffer.isBuffer(req.body) || !/^[a-f0-9]{64}$/.test(signature) ||
+      !crypto.timingSafeEqual(crypto.createHmac("sha256", secret).update(req.body).digest(), Buffer.from(signature, "hex")))
+    return res.sendStatus(400);
+  try {
+    const event = JSON.parse(req.body.toString("utf8"));
+    if (event.event !== "payment.captured") return res.sendStatus(204);
+    const payment = event.payload?.payment?.entity;
+    if (!payment?.order_id || !payment.id) return res.sendStatus(400);
+    const order = await Order.findOne({ "payment.payment_details.razorpay_order_id": payment.order_id });
+    if (!order) return res.sendStatus(404);
+    return await recordPayment(order, payment, res, next);
+  } catch (error) { next(error); }
+};
 
-    const order = await Order.findById(order_id);
-    if (!order) {
-      return next(new ErrorHandler("Order not found", StatusCodes.NOT_FOUND));
+async function recordPayment(order, payment, res, next) {
+  try {
+    const razorpay_order_id = order.payment.payment_details.razorpay_order_id;
+    const razorpay_payment_id = payment.id;
+    const filter = { _id: order._id, order_status: { $ne: "cancelled" },
+      "payment.payment_details.razorpay_order_id": razorpay_order_id };
+    if (payment.order_id !== razorpay_order_id || payment.currency !== "INR" ||
+        Number(payment.amount) !== Math.round(order.payment.total_amount * 100) || payment.status !== "captured")
+      return next(new ErrorHandler("Payment not confirmed. Check your orders before paying again.", 409));
+    const updated = await Order.findOneAndUpdate({ ...filter, "payment.payment_status": { $in: ["Pending", "Authorized", "Failed"] } },
+      { $set: { "payment.payment_status": "Paid", "payment.payment_details.razorpay_payment_id": razorpay_payment_id,
+        "payment.payment_details.status": "paid", order_status: "processing" } }, { new: true });
+    if (!updated) {
+      const paid = await Order.exists({ _id: order._id, "payment.payment_status": "Paid",
+        "payment.payment_details.razorpay_payment_id": razorpay_payment_id });
+      if (paid) return res.json({ success: true, message: "Already verified." });
+      return next(new ErrorHandler("Order already processed. Check your orders.", 409));
     }
-
-    if (isValid) {
-      order.payment.payment_status = "Paid";
-      order.payment.payment_details = {
-        ...order.payment.payment_details,
-        razorpay_payment_id,
-        razorpay_signature,
-        status: "paid",
-      };
-      order.order_status = "processing";
-
-      await order.save();
-
-      // await sendOrderMail(
-      //   order.customer_details.email,
-      //   order.orderID,
-      //   order.items,
-      //   order.payment.total_amount
-      // )
-
-      return res.status(StatusCodes.OK).json({
-        success: true,
-        message: "Payment verified successfully",
-        data: order,
-      });
-    } else {
-      return next(
-        new ErrorHandler("Payment verification failed", StatusCodes.BAD_REQUEST)
-      );
+    require("../../middleware/storefront").clearCatalog();
+    // Only the winner of the atomic payment transition performs fulfillment updates.
+    for (const item of updated.items) {
+      const result = await Product.updateOne({ _id: item.product, qty: { $gte: item.quantity } }, [
+        { $set: { qty: { $subtract: ["$qty", item.quantity] },
+          stock_availability: { $cond: [{ $eq: ["$qty", item.quantity] }, 0, "$stock_availability"] } } }
+      ]);
+      if (!result.modifiedCount) console.error("Paid order requires stock reconciliation", updated.orderID);
     }
-  } catch (error) {
-    return next(new ErrorHandler(error, StatusCodes.INTERNAL_SERVER_ERROR));
-  }
+    if (updated.coupon_id) await Coupon.updateOne({ _id: updated.coupon_id, orderIds: { $ne: updated._id } },
+      { $addToSet: { orderIds: updated._id }, $inc: { usageCount: 1 } });
+    return res.json({ success: true, message: "Payment verified successfully", data: updated });
+  } catch (error) { next(error); }
 };
 
 module.exports.updatePaymentStatus = async (req, res, next) => {
@@ -435,7 +496,7 @@ module.exports.getCustomerAllOrders = async (req, res, next) => {
       );
 
       const shipping = order.shipping_address;
-      const shippingAddress = `${shipping.address_line_1}, ${shipping.address_line_2}, ${shipping.city}, ${shipping.state} - ${shipping.pincode}`;
+      const shippingAddress = formatShipping(shipping);
 
       return {
         _id: order._id,
@@ -490,7 +551,7 @@ module.exports.getCustomerOrderById = async (req, res, next) => {
 
     const order = await Order.findOne({ _id: orderId, customer: customerId })
       // .populate("customer", "-password")
-      .populate("items.product")
+      .populate("items.product", "-reviews")
       .lean();
 
     if (!order) {

@@ -1,7 +1,9 @@
 const mongoose = require("mongoose");
 
 const cartSchema = new mongoose.Schema({
+  guestMerges: [String],
   customer_id: {
+    unique: true,
     type: mongoose.Schema.Types.ObjectId,
     ref: "Customer",
     required: true,
@@ -30,7 +32,7 @@ const cartSchema = new mongoose.Schema({
     },
   ],
   updated_at: { type: Date, default: Date.now },
-});
+}, { optimisticConcurrency: true });
 
 const Cart = mongoose.model("Cart", cartSchema);
 module.exports = Cart;

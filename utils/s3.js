@@ -24,15 +24,12 @@ const getRailwayS3 = () => {
     const defaultEndpoint = "https://t3.storageapi.dev";
     const defaultBucket = "nutrajun-5brvsc9bwumqf2de";
     const defaultRegion = "auto";
-    const defaultAccessKey = "tid_ziHaPwkeONfNLkGdVkZmyh_BXCaXbgdwkYtnjgdWdaWzweldvv";
-    const defaultSecretKey = "tsec_vl1vk+bazmVI+BnDVdNpV9KF2_3KO0Yf-TxH2F0lyrkSNwzvFMMyGumvEh1BynzDgpALsb";
-
-    // Fallback if missing or contains unexpanded Railway template strings (${{...}})
     if (!endpoint || endpoint.includes("${{")) endpoint = defaultEndpoint;
     if (!bucket || bucket.includes("${{")) bucket = defaultBucket;
     if (!region || region.includes("${{")) region = defaultRegion;
-    if (!accessKeyId || accessKeyId.includes("${{")) accessKeyId = defaultAccessKey;
-    if (!secretAccessKey || secretAccessKey.includes("${{")) secretAccessKey = defaultSecretKey;
+    if (!accessKeyId || !secretAccessKey || accessKeyId.includes("${{") || secretAccessKey.includes("${{")) {
+      throw new Error("Missing Railway bucket credentials");
+    }
 
     railwayClient = new S3Client({
       endpoint,

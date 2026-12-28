@@ -16,6 +16,7 @@ const errorMiddleware = require("./errors/error");
 
 const app = express();
 app.set("trust proxy", 1);
+app.set("json replacer", (key, value) => key === "razorpay_signature" ? undefined : value);
 const server = http.createServer(app);
 
 // ==================== 🛡 SECURITY MIDDLEWARE ====================
@@ -23,17 +24,7 @@ const server = http.createServer(app);
 // Add HTTP security headers
 app.use(helmet());
 
-app.use(mongoSanitize());
-
-app.use(xss());
-
-app.use(hpp());
-
 app.use(compression());
-
-// Increase body parser limits for large file uploads
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
 // CORS setup (configure your frontend origin in production)
 const allowedOrigins = (process.env.CORS_ORIGIN || "")
@@ -56,7 +47,7 @@ app.use(
       return callback(new Error("Not allowed by CORS"));
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Turnstile-Token", "Idempotency-Key"],
     credentials: true,
   })
 );
@@ -64,7 +55,7 @@ app.use(
 //   cors({
 //     origin: process.env.CORS_ORIGIN || "*",
 //     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-//     allowedHeaders: ["Content-Type", "Authorization"],
+//     allowedHeaders: ["Content-Type", "Authorization", "X-Turnstile-Token", "Idempotency-Key"],
 //     credentials: true,
 //   })
 // );
@@ -79,6 +70,28 @@ const limiter = rateLimit({
   },
 });
 app.use("/api", limiter);
+const storefront = require("./middleware/storefront");
+// Apply privacy filtering even for non-cached requests and alternate route casing.
+app.use("/api/v1/customer", (req, res, next) => {
+  const send = res.json.bind(res);
+  res.json = value => {
+    if (res.statusCode !== 200 || !value?.success || !/^\/(product|wishlist|order|offer|category)\//i.test(req.path))
+      return send(value);
+    return res.type("json").send(JSON.stringify(value, storefront.publicFields));
+  };
+  next();
+});
+// Signature verification requires the exact bytes received, before JSON parsing.
+app.post("/api/v1/payment/razorpay/webhook", express.raw({ type: "application/json", limit: "128kb" }),
+  require("./controllers/customer/orderController").paymentWebhook);
+app.use("/api/v1/admin/blog", express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "256kb" }));
+app.use(express.urlencoded({ extended: false, limit: "128kb", parameterLimit: 200 }));
+app.use("/api/v1", storefront.validate);
+app.use(mongoSanitize());
+app.use("/api/v1/customer", xss());
+app.use(hpp({ whitelist: ["category"] }));
+app.use("/api/v1", storefront.publicCache);
 
 // Hide detailed Express info in errors
 app.disable("x-powered-by");
@@ -87,35 +100,6 @@ app.disable("x-powered-by");
 if (process.env.NODE_ENV !== "production") {
   app.use(morgan("dev"));
 }
-
-// ==================== ⚙️ CORE MIDDLEWARE ====================
-// ✅ Allow large uploads (images/videos)
-
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests without an Origin header
-      if (!origin) {
-        return callback(null, true);
-      }
-
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-
-      return callback(new Error("Not allowed by CORS"));
-    },
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: [
-      "Origin",
-      "X-Requested-With",
-      "Content-Type",
-      "Accept",
-      "Authorization",
-    ],
-    credentials: true,
-  })
-);
 
 // ==================== 🚀 ROUTES ====================
 

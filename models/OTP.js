@@ -21,5 +21,7 @@ const otpSchema = new mongoose.Schema({
   },
 }, { timestamps: true });
 
+otpSchema.index({ expires_at: 1 }, { expireAfterSeconds: 0 });
+otpSchema.index({ email: 1, type: 1 });
 const OTP = mongoose.model("OTP", otpSchema);
 module.exports = OTP;

@@ -26,6 +26,7 @@ const orderSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+    checkoutKey: { type: String, unique: true, sparse: true },
     notes: {
       type: String,
       default: "",
@@ -157,15 +158,15 @@ const orderSchema = new mongoose.Schema(
       },
       address_line_2: {
         type: String,
-        required: true,
+        default: "",
       },
       city: {
         type: String,
-        required: true,
+        default: "",
       },
       state: {
         type: String,
-        required: true,
+        default: "",
       },
       country: {
         type: String,
@@ -173,7 +174,7 @@ const orderSchema = new mongoose.Schema(
       },
       pincode: {
         type: String,
-        required: true,
+        default: "",
       },
     },
     createdAt: {
@@ -184,4 +185,5 @@ const orderSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+orderSchema.index({ customer: 1, createdAt: -1 });
 module.exports = mongoose.model("Order", orderSchema);

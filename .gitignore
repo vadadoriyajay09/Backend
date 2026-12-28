@@ -131,3 +131,7 @@ dist
 
 # Migration logs (AWS -> Railway)
 migration-logs/
+
+# Private environment overrides
+.env.*
+!.env.example

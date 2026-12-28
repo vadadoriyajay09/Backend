@@ -4,7 +4,7 @@ const ErrorHandler = require("../../middleware/errorHandler");
 const { generateToken } = require("../../utils/tokenGenerator");
 const Admin = require("../../models/adminModel");
 const OTP = require("../../models/OTP");
-const { sendOTP } = require("../../utils/verifyOTP");
+const { sendOTP, verifyOTP } = require("../../utils/verifyOTP");
 
 module.exports.sendAdminLoginOTP = async (req, res, next) => {
   try {
@@ -40,17 +40,7 @@ module.exports.loginAdmin = async (req, res, next) => {
     if (email !== adminEmail)
       return next(new ErrorHandler("Unauthorized email", StatusCodes.UNAUTHORIZED));
 
-    const otpRecord = await OTP.findOne({ email, type: "admin" });
-    if (!otpRecord)
-      return next(new ErrorHandler("OTP not found", StatusCodes.NOT_FOUND));
-
-    if (otpRecord.expires_at < Date.now())
-      return next(new ErrorHandler("OTP expired", StatusCodes.BAD_REQUEST));
-
-    if (otpRecord.otp !== otp)
-      return next(new ErrorHandler("Invalid OTP", StatusCodes.BAD_REQUEST));
-
-    await OTP.deleteOne({ _id: otpRecord._id });
+    await verifyOTP(email, otp, "admin");
 
     let admin = await Admin.findOne({ email });
     if (!admin) {
@@ -66,6 +56,6 @@ module.exports.loginAdmin = async (req, res, next) => {
     });
 
   } catch (error) {
-    return next(new ErrorHandler(error.message || "Server error", StatusCodes.INTERNAL_SERVER_ERROR));
+    return next(new ErrorHandler(error.message || "Server error", error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR));
   }
 };

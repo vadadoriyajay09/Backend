@@ -49,7 +49,7 @@ const customerSchema = new mongoose.Schema(
       type: String,
       validate: {
         validator: function (v) {
-          return /^[6-9]\d{9}$/.test(v);
+          return /^(?:[6-9]\d{9}|\+[1-9]\d{6,14})$/.test(v);
         },
         message: "Invalid mobile number format",
       },

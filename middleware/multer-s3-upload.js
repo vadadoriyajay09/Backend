@@ -1,3 +1,24 @@
+const { Readable } = require("node:stream");
+const { randomUUID } = require("node:crypto");
+const sharp = require("sharp");
+const extensions = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4", "video/quicktime": "mov" };
+
+async function checkedFile(file) {
+  const chunks = [];
+  for await (const chunk of file.stream) chunks.push(chunk);
+  const input = Buffer.concat(chunks);
+  if (file.stream.truncated || input.length === 0) throw new Error("Invalid file");
+  if (file.mimetype.startsWith("image/")) {
+    const image = sharp(input, { limitInputPixels: 32000000 });
+    const { format } = await image.metadata();
+    if ("image/" + format !== file.mimetype) throw new Error("Invalid image");
+    return image.rotate().resize({ width: 2560, height: 2560, fit: "inside", withoutEnlargement: true })
+      .toBuffer();
+  }
+  if (input.length < 16 || input.toString("ascii", 4, 8) !== "ftyp" ||
+      !/^(isom|mp4[12]|qt  |M4V |iso[2-9]|avc1)/.test(input.toString("ascii", 8, 12))) throw new Error("Invalid video");
+  return input;
+}
 const multer = require("multer");
 const multerS3 = require("multer-s3");
 const { DeleteObjectsCommand } = require("@aws-sdk/client-s3");
@@ -16,8 +37,7 @@ const railwayStorage = (folderName) => {
         bucket: getRailwayBucket(),
         contentType: multerS3.AUTO_CONTENT_TYPE,
         key: function (req, file, cb) {
-          const cleanOriginalName = file.originalname.replace(/\s+/g, "_");
-          const fileName = `${Date.now()}-${cleanOriginalName}`;
+          const fileName = Date.now() + "-" + randomUUID() + "." + extensions[file.mimetype];
           cb(null, `Nutrajun/${folderName}/${fileName}`);
         },
       });
@@ -33,11 +53,14 @@ const railwayStorage = (folderName) => {
       } catch (err) {
         return cb(err);
       }
-      target._handleFile(req, file, (err, info) => {
+      checkedFile(file).then(buffer => {
+        const checked = { ...file, stream: Readable.from([buffer]) };
+        target._handleFile(req, checked, (err, info) => {
         if (err) return cb(err);
         const mediaUrl = getMediaUrl(info.key);
         cb(null, { ...info, location: mediaUrl });
-      });
+        });
+      }).catch(() => cb(new ErrorHandler("Invalid or unsupported media file.", 400)));
     },
     _removeFile(req, file, cb) {
       getStorage()._removeFile(req, file, cb);
@@ -50,21 +73,23 @@ const uploadFile = (folderName) => {
     storage: railwayStorage(folderName),
     limits: {
       fileSize: 10 * 1024 * 1024, // 10MB per file
+      fields: 100, fieldSize: 512 * 1024,
       files: 20, // Maximum 20 files
     },
     fileFilter: (req, file, cb) => {
       const allowedMimes = [
         "image/jpeg",
         "image/png",
+        "image/webp",
         "video/mp4",
         "video/quicktime",
       ];
-      if (allowedMimes.includes(file.mimetype)) {
+      if (allowedMimes.includes(file.mimetype) && (folderName !== "reviews" || file.mimetype.startsWith("image/"))) {
         cb(null, true);
       } else {
         cb(
           new ErrorHandler(
-            "Invalid file type. Only JPEG, PNG, MP4, and MOV allowed.",
+            "Invalid file type. Only JPEG, PNG, WebP, MP4, and MOV allowed.",
             StatusCodes.BAD_REQUEST
           )
         );

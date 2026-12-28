@@ -17,6 +17,19 @@ const getActiveDiscountedPrice = async (productId, websitePrice) => {
     end_date: { $gte: now },
   }).sort({ priority: -1, createdAt: -1 });
 
+  return discountedPrice(offer, websitePrice);
+};
+
+async function activeOffers(ids) {
+  const now = new Date();
+  const rows = await Offer.find({ product: { $in: ids }, status: 1,
+    start_date: { $lte: now }, end_date: { $gte: now } }).sort({ priority: -1, createdAt: -1 }).lean();
+  const byId = new Map();
+  for (const row of rows) if (!byId.has(String(row.product))) byId.set(String(row.product), row);
+  return (id, base) => discountedPrice(byId.get(String(id)), base);
+}
+
+const discountedPrice = (offer, websitePrice) => {
   if (!offer) return null;
 
   const price = Number(websitePrice);
@@ -35,5 +48,5 @@ const getActiveDiscountedPrice = async (productId, websitePrice) => {
 };
 
 module.exports = {
-  getActiveDiscountedPrice
+  getActiveDiscountedPrice, activeOffers
 };

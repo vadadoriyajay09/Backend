@@ -48,7 +48,7 @@ module.exports.sendRegisterOTP = async (req, res, next) => {
     });
   } catch (error) {
     return next(
-      new ErrorHandler(error.message, StatusCodes.INTERNAL_SERVER_ERROR)
+      new ErrorHandler(error.message, error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR)
     );
   }
 };
@@ -87,7 +87,7 @@ module.exports.verifyRegisterOTP = async (req, res, next) => {
     });
   } catch (error) {
     return next(
-      new ErrorHandler(error.message, StatusCodes.INTERNAL_SERVER_ERROR)
+      new ErrorHandler(error.message, error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR)
     );
   }
 };
@@ -106,7 +106,7 @@ module.exports.sendLoginOTP = async (req, res, next) => {
       .json({ success: true, message: "OTP sent to email for login." });
   } catch (error) {
     return next(
-      new ErrorHandler(error.message, StatusCodes.INTERNAL_SERVER_ERROR)
+      new ErrorHandler(error.message, error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR)
     );
   }
 };
@@ -130,6 +130,7 @@ module.exports.verifyLoginOTP = async (req, res, next) => {
       await user.save();
     }
 
+    if (user.status !== 1) return next(new ErrorHandler("Account unavailable.", 403));
     const token = generateToken(user);
     res.status(StatusCodes.OK).json({
       success: true,
@@ -146,7 +147,7 @@ module.exports.verifyLoginOTP = async (req, res, next) => {
     });
   } catch (error) {
     return next(
-      new ErrorHandler(error.message, StatusCodes.INTERNAL_SERVER_ERROR)
+      new ErrorHandler(error.message, error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR)
     );
   }
 };
@@ -154,13 +155,16 @@ module.exports.verifyLoginOTP = async (req, res, next) => {
 // Google Auth (Sign in / Sign up with Google)
 module.exports.googleAuth = async (req, res, next) => {
   try {
-    const { email, name, picture } = req.body;
-    if (!email) {
-      return next(
-        new ErrorHandler("Email is required", StatusCodes.BAD_REQUEST)
-      );
-    }
-
+    const { OAuth2Client } = require("google-auth-library");
+    const audience = process.env.GOOGLE_CLIENT_ID || "1013975691229-bpjfd160jscs0qm4c4ocm58gca7ldnlr.apps.googleusercontent.com";
+    let identity;
+    try {
+      const ticket = await new OAuth2Client().verifyIdToken({ idToken: req.body.credential, audience });
+      identity = ticket.getPayload();
+    } catch { return next(new ErrorHandler("Google verification failed.", 401)); }
+    if (!identity?.email || identity.email_verified !== true)
+      return next(new ErrorHandler("Verified Google email required.", 401));
+    const { email, name, picture } = identity;
     const normalizedEmail = String(email).trim().toLowerCase();
 
     let customer = await Coustomer.findOne({ email: normalizedEmail });
@@ -189,6 +193,7 @@ module.exports.googleAuth = async (req, res, next) => {
       }
     }
 
+    if (customer.status !== 1) return next(new ErrorHandler("Account unavailable.", 403));
     const token = generateToken(customer);
 
     res.status(StatusCodes.OK).json({
@@ -206,7 +211,7 @@ module.exports.googleAuth = async (req, res, next) => {
     });
   } catch (error) {
     return next(
-      new ErrorHandler(error.message, StatusCodes.INTERNAL_SERVER_ERROR)
+      new ErrorHandler(error.message, error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR)
     );
   }
 };
@@ -228,7 +233,7 @@ module.exports.checkCustomerByEmail = async (req, res, next) => {
         success: true,
         register: 1,
         email: customer.email,
-        id: customer._id,
+
       });
     }
 
@@ -239,7 +244,7 @@ module.exports.checkCustomerByEmail = async (req, res, next) => {
     });
   } catch (error) {
     return next(
-      new ErrorHandler(error.message, StatusCodes.INTERNAL_SERVER_ERROR)
+      new ErrorHandler(error.message, error.code === 400 ? 400 : StatusCodes.INTERNAL_SERVER_ERROR)
     );
   }
 };

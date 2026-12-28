@@ -57,4 +57,5 @@ const offerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+offerSchema.index({ product: 1, status: 1, priority: -1, createdAt: -1 });
 module.exports = mongoose.model("Offer", offerSchema);

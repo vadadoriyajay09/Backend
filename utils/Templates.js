@@ -1,3 +1,4 @@
+const { locality } = require("./formatShipping");
 module.exports = function generateInvoiceHTML(order) {
   const {
     _id,
@@ -56,7 +57,7 @@ module.exports = function generateInvoiceHTML(order) {
                           ${customer_details?.name || ''}<br>
                           ${shipping_address?.address_line_1 || ''}<br>
                           ${shipping_address?.address_line_2 || ''}<br>
-                          ${shipping_address?.city || ''}, ${shipping_address?.state || ''} - ${shipping_address?.pincode || ''}
+                          ${locality(shipping_address)}
                       </address>
                   </div>
                   <div class="col-xs-6 text-right">
@@ -65,7 +66,7 @@ module.exports = function generateInvoiceHTML(order) {
                           ${customer_details?.name || ''}<br>
                           ${shipping_address?.address_line_1 || ''}<br>
                           ${shipping_address?.address_line_2 || ''}<br>
-                          ${shipping_address?.city || ''}, ${shipping_address?.state || ''} - ${shipping_address?.pincode || ''}
+                          ${locality(shipping_address)}
                       </address>
                   </div>
               </div>
@@ -208,8 +209,9 @@ module.exports.generateLabelHTML = (order, barcodeBase64) => {
           <strong>To:</strong><br>
           ${customer_details?.name || 'N/A'}<br>
           ${customer_details?.phone || ''}<br>
-          ${shipping_address?.address_line || ''}<br>
-          ${shipping_address?.city || ''}, ${shipping_address?.state || ''} - ${shipping_address?.pincode || ''}
+          ${shipping_address?.address_line_1 || shipping_address?.address_line || ''}<br>
+          ${shipping_address?.address_line_2 || ''}<br>
+          ${locality(shipping_address)}
         </div>
 
         <div class="barcode">
