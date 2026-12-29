@@ -10,7 +10,7 @@ const orderSchema = new mongoose.Schema(
     customer_details: {
       name: {
         type: String,
-        required: true,
+        required: function () { return !this.magicCheckout || this.payment?.payment_status === "Paid"; },
       },
       email: {
         type: String,
@@ -18,7 +18,7 @@ const orderSchema = new mongoose.Schema(
       },
       phone: {
         type: String,
-        required: true,
+        required: function () { return !this.magicCheckout || this.payment?.payment_status === "Paid"; },
       },
     },
     orderID: {
@@ -26,6 +26,7 @@ const orderSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+    magicCheckout: Boolean,
     checkoutKey: { type: String, unique: true, sparse: true },
     notes: {
       type: String,
@@ -150,11 +151,11 @@ const orderSchema = new mongoose.Schema(
       type: {
         type: String,
         enum: ["home", "work", "other"],
-        required: true,
+        required: function () { return !this.magicCheckout || this.payment?.payment_status === "Paid"; },
       },
       address_line_1: {
         type: String,
-        required: true,
+        required: function () { return !this.magicCheckout || this.payment?.payment_status === "Paid"; },
       },
       address_line_2: {
         type: String,

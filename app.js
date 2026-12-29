@@ -91,6 +91,14 @@ app.use("/api/v1", storefront.validate);
 app.use(mongoSanitize());
 app.use("/api/v1/customer", xss());
 app.use(hpp({ whitelist: ["category"] }));
+// Discounts are applied in the cart before order creation. Prevent double discounts.
+app.get("/api/v1/payment/magic/promotions", (req, res) => res.json({ promotions: [] }));
+app.get("/api/v1/payment/magic/promotions/apply", (req, res) => res.json({
+  failure_code: "REQUIREMENT_NOT_MET", failure_reason: "Apply coupons in your cart before checkout."
+}));
+app.route("/api/v1/payment/magic/shipping")
+  .get(require("./utils/magicCheckout").shipping)
+  .post(require("./utils/magicCheckout").shipping);
 app.use("/api/v1", storefront.publicCache);
 
 // Hide detailed Express info in errors

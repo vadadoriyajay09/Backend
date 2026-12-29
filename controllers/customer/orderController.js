@@ -1,3 +1,4 @@
+const { magicItems, delivery } = require("../../utils/magicCheckout");
 const { addressError, shippingRules } = require("../../utils/shipping");
 const { formatShipping } = require("../../utils/formatShipping");
 const { StatusCodes } = require("http-status-codes");
@@ -27,7 +28,25 @@ function existingCheckout(order, res) {
 
 module.exports.placeOrder = async (req, res, next) => {
   try {
-    const { customer, customer_details, items, shipping_address, coupon_id, notes } = req.body;
+    const { customer, items, coupon_id, notes } = req.body;
+    const magicCheckout = req.body.magicCheckout === true;
+    if (magicCheckout && process.env.RAZORPAY_MAGIC_CHECKOUT !== "true")
+      return next(new ErrorHandler("Magic Checkout is not enabled.", 503));
+    let { customer_details, shipping_address } = req.body;
+    if (magicCheckout) {
+      if (req.body.resume) {
+        if (typeof req.body.resume !== "string" || !/^[a-f0-9]{24}$/i.test(req.body.resume))
+          return next(new ErrorHandler("Invalid order.", 400));
+        const pending = await Order.findOne({ _id: req.body.resume, customer: req.id,
+          magicCheckout: true, order_status: "pending" });
+        if (!pending) return next(new ErrorHandler("Pending order not found.", 404));
+        return existingCheckout(pending, res);
+      }
+      const profile = await require("../../models/customerModel").findById(req.id).lean();
+      if (!profile?.email) return next(new ErrorHandler("Please sign in again.", 401));
+      customer_details = { email: profile.email, name: profile.name, phone: profile.mobile_number };
+      shipping_address = undefined;
+    }
 
     const key = req.get("Idempotency-Key");
     if (key && !/^[a-f0-9-]{36}$/i.test(key)) return next(new ErrorHandler("Invalid checkout key.", 400));
@@ -41,20 +60,21 @@ module.exports.placeOrder = async (req, res, next) => {
       return next(new ErrorHandler("Items are required", StatusCodes.BAD_REQUEST));
     }
 
-    if (![customer_details?.email, customer_details?.name, customer_details?.phone].every(v =>
-        typeof v === "string" && v.trim() && v.length <= 254) ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_details.email) ||
+    if ((!magicCheckout && ![customer_details?.email, customer_details?.name, customer_details?.phone].every(v =>
+        typeof v === "string" && v.trim() && v.length <= 254)) ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_details?.email) ||
         (coupon_id && (typeof coupon_id !== "string" || !/^[a-f0-9]{24}$/i.test(coupon_id)))) {
       return next(
         new ErrorHandler("customer_details (name, email, phone) are required", StatusCodes.BAD_REQUEST)
       );
     }
 
-    const issue = addressError(shipping_address);
-    if (issue) return next(new ErrorHandler(issue, StatusCodes.BAD_REQUEST));
-    shipping_address.country = shippingRules(shipping_address.country).country;
-    shipping_address.pincode = (shipping_address.pincode ?? shipping_address.zipcode ?? "").trim();
-
+    if (!magicCheckout) {
+      const issue = addressError(shipping_address);
+      if (issue) return next(new ErrorHandler(issue, StatusCodes.BAD_REQUEST));
+      shipping_address.country = shippingRules(shipping_address.country).country;
+      shipping_address.pincode = (shipping_address.pincode ?? shipping_address.zipcode ?? "").trim();
+    }
     const customerId = customer != null ? customer : req.id;
     if (String(customerId) !== String(req.id)) {
       return next(
@@ -240,16 +260,22 @@ module.exports.placeOrder = async (req, res, next) => {
       );
     }
 
+    const orderID = "ORD-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex");
+
+    // Magic adds delivery through the shipping callback after address selection.
+    const payable = magicCheckout ? amountPaise - Math.round(shipping_charge * 100) : amountPaise;
+    if (payable < 100) return next(new ErrorHandler("Minimum merchandise amount is ₹1.", 400));
     let razorpayOrder;
     try {
       razorpayOrder = await razorpay.orders.create({
-        amount: amountPaise,
+        amount: payable,
         currency: "INR",
-        receipt: "RCPT-" + Date.now(),
+        receipt: orderID,
         notes: {
           customer_email: customer_details.email,
-          customer_name: customer_details.name,
+          customer_name: customer_details.name || "",
         },
+        ...(magicCheckout ? magicItems(populatedItems, payable, coupon_discount_amount) : {}),
       });
     } catch (rzpErr) {
       console.error("Razorpay orders.create failed:", rzpErr?.error || rzpErr?.message || rzpErr);
@@ -261,9 +287,8 @@ module.exports.placeOrder = async (req, res, next) => {
       return next(new ErrorHandler(rzpMsg, StatusCodes.BAD_REQUEST));
     }
 
-    const orderID = "ORD-" + Date.now() + "-" + crypto.randomBytes(3).toString("hex");
-
     const newOrder = await Order.create({
+      magicCheckout,
       checkoutKey,
       customer: customerId,
       customer_details,
@@ -288,7 +313,7 @@ module.exports.placeOrder = async (req, res, next) => {
       },
     });
 
-    try {
+    if (!magicCheckout) try {
       await sendPlacedOrderMail({
         email: customer_details.email,
         order: newOrder,
@@ -365,8 +390,14 @@ async function recordPayment(order, payment, res, next) {
     if (payment.order_id !== razorpay_order_id || payment.currency !== "INR" ||
         Number(payment.amount) !== Math.round(order.payment.total_amount * 100) || payment.status !== "captured")
       return next(new ErrorHandler("Payment not confirmed. Check your orders before paying again.", 409));
+    let shippingFields = {};
+    if (order.magicCheckout) {
+      const remote = await razorpay.orders.fetch(razorpay_order_id);
+      shippingFields = remote.id === razorpay_order_id && delivery(remote.customer_details, order.customer_details);
+      if (!shippingFields) return next(new ErrorHandler("Address confirmation pending. Check your orders before retrying.", 503));
+    }
     const updated = await Order.findOneAndUpdate({ ...filter, "payment.payment_status": { $in: ["Pending", "Authorized", "Failed"] } },
-      { $set: { "payment.payment_status": "Paid", "payment.payment_details.razorpay_payment_id": razorpay_payment_id,
+      { $set: { ...shippingFields, "payment.payment_status": "Paid", "payment.payment_details.razorpay_payment_id": razorpay_payment_id,
         "payment.payment_details.status": "paid", order_status: "processing" } }, { new: true });
     if (!updated) {
       const paid = await Order.exists({ _id: order._id, "payment.payment_status": "Paid",
@@ -385,6 +416,12 @@ async function recordPayment(order, payment, res, next) {
     }
     if (updated.coupon_id) await Coupon.updateOne({ _id: updated.coupon_id, orderIds: { $ne: updated._id } },
       { $addToSet: { orderIds: updated._id }, $inc: { usageCount: 1 } });
+    if (updated.magicCheckout) {
+      try {
+        await sendPlacedOrderMail({ email: updated.customer_details.email, order: updated,
+          items: updated.items, razorpayOrder: { id: razorpay_order_id, amount: payment.amount } });
+      } catch (error) { console.error("Magic order email failed", updated.orderID); }
+    }
     return res.json({ success: true, message: "Payment verified successfully", data: updated });
   } catch (error) { next(error); }
 };
