@@ -22,7 +22,12 @@ const isComboProduct = (item) => {
 function existingCheckout(order, res) {
   if (order.payment.payment_status !== "Pending") return res.status(409).json({ message: "Check your order history before retrying." });
   const details = order.payment.payment_details;
-  return res.json({ success: true, data: order, razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+  const data = order.guestCheckout ? {
+    _id: order._id, orderID: order.orderID, magicCheckout: true, guestCheckout: true,
+    items: order.items.map(({ product, quantity }) => ({ product, quantity })),
+    payment: { total_amount: order.payment.total_amount }
+  } : order;
+  return res.json({ success: true, data, razorpayKeyId: process.env.RAZORPAY_KEY_ID,
     razorpayOrder: { id: details.razorpay_order_id, amount: details.razorpay_amount, currency: "INR" } });
 }
 
@@ -30,10 +35,18 @@ module.exports.placeOrder = async (req, res, next) => {
   try {
     const { customer, items, coupon_id, notes } = req.body;
     const magicCheckout = req.body.magicCheckout === true;
+    const guestCheckout = req.guestCheckout === true;
+    const key = req.get("Idempotency-Key");
+    if (guestCheckout && (!magicCheckout || customer != null || req.body.resume || notes != null ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(key || "")))
+      return next(new ErrorHandler("Invalid guest checkout.", 400));
     if (magicCheckout && process.env.RAZORPAY_MAGIC_CHECKOUT !== "true")
       return next(new ErrorHandler("Magic Checkout is not enabled.", 503));
     let { customer_details, shipping_address } = req.body;
-    if (magicCheckout) {
+    if (guestCheckout) {
+      customer_details = {};
+      shipping_address = undefined;
+    } else if (magicCheckout) {
       if (req.body.resume) {
         if (typeof req.body.resume !== "string" || !/^[a-f0-9]{24}$/i.test(req.body.resume))
           return next(new ErrorHandler("Invalid order.", 400));
@@ -48,11 +61,12 @@ module.exports.placeOrder = async (req, res, next) => {
       shipping_address = undefined;
     }
 
-    const key = req.get("Idempotency-Key");
     if (key && !/^[a-f0-9-]{36}$/i.test(key)) return next(new ErrorHandler("Invalid checkout key.", 400));
-    const checkoutKey = key && req.id + ":" + key;
+    const checkoutKey = guestCheckout
+      ? "guest:" + crypto.createHash("sha256").update(key).digest("hex")
+      : key && req.id + ":" + key;
     if (checkoutKey) {
-      const previous = await Order.findOne({ checkoutKey, customer: req.id });
+      const previous = await Order.findOne(guestCheckout ? { checkoutKey, guestCheckout: true } : { checkoutKey, customer: req.id });
       if (previous) return existingCheckout(previous, res);
     }
     if (!Array.isArray(items) || !items.length || items.length > 100 ||
@@ -62,7 +76,7 @@ module.exports.placeOrder = async (req, res, next) => {
 
     if ((!magicCheckout && ![customer_details?.email, customer_details?.name, customer_details?.phone].every(v =>
         typeof v === "string" && v.trim() && v.length <= 254)) ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_details?.email) ||
+        (!guestCheckout && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_details?.email)) ||
         (coupon_id && (typeof coupon_id !== "string" || !/^[a-f0-9]{24}$/i.test(coupon_id)))) {
       return next(
         new ErrorHandler("customer_details (name, email, phone) are required", StatusCodes.BAD_REQUEST)
@@ -271,7 +285,7 @@ module.exports.placeOrder = async (req, res, next) => {
         amount: payable,
         currency: "INR",
         receipt: orderID,
-        notes: {
+        notes: guestCheckout ? {} : {
           customer_email: customer_details.email,
           customer_name: customer_details.name || "",
         },
@@ -289,6 +303,7 @@ module.exports.placeOrder = async (req, res, next) => {
 
     const newOrder = await Order.create({
       magicCheckout,
+      guestCheckout,
       checkoutKey,
       customer: customerId,
       customer_details,
@@ -313,6 +328,7 @@ module.exports.placeOrder = async (req, res, next) => {
       },
     });
 
+    if (guestCheckout) return existingCheckout(newOrder, res);
     if (!magicCheckout) try {
       await sendPlacedOrderMail({
         email: customer_details.email,
@@ -348,7 +364,9 @@ module.exports.verifyPaymentStatus = async (req, res, next) => {
 
     if (![order_id, razorpay_order_id, razorpay_payment_id, razorpay_signature].every(v => typeof v === "string" && v) ||
         !/^[0-9a-f]{64}$/.test(razorpay_signature)) return next(new ErrorHandler("Invalid payment details.", 400));
-    const filter = { _id: order_id, customer: req.id, "payment.payment_details.razorpay_order_id": razorpay_order_id };
+    if (!/^[a-f0-9]{24}$/i.test(order_id)) return next(new ErrorHandler("Invalid order.", 400));
+    const owner = req.guestCheckout ? { guestCheckout: true, customer: null, magicCheckout: true } : { customer: req.id };
+    const filter = { _id: order_id, ...owner, "payment.payment_details.razorpay_order_id": razorpay_order_id };
     const order = await Order.findOne(filter);
     if (!order) return next(new ErrorHandler("Order not found.", 404));
     const signature = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
@@ -416,12 +434,13 @@ async function recordPayment(order, payment, res, next) {
     }
     if (updated.coupon_id) await Coupon.updateOne({ _id: updated.coupon_id, orderIds: { $ne: updated._id } },
       { $addToSet: { orderIds: updated._id }, $inc: { usageCount: 1 } });
-    if (updated.magicCheckout) {
+    if (updated.magicCheckout && updated.customer_details?.email) {
       try {
         await sendPlacedOrderMail({ email: updated.customer_details.email, order: updated,
           items: updated.items, razorpayOrder: { id: razorpay_order_id, amount: payment.amount } });
       } catch (error) { console.error("Magic order email failed", updated.orderID); }
     }
+    if (updated.guestCheckout) return res.json({ success: true });
     return res.json({ success: true, message: "Payment verified successfully", data: updated });
   } catch (error) { next(error); }
 };

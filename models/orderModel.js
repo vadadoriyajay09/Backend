@@ -14,7 +14,7 @@ const orderSchema = new mongoose.Schema(
       },
       email: {
         type: String,
-        required: true,
+        required: function () { return !this.guestCheckout; },
       },
       phone: {
         type: String,
@@ -27,6 +27,7 @@ const orderSchema = new mongoose.Schema(
       unique: true,
     },
     magicCheckout: Boolean,
+    guestCheckout: Boolean,
     checkoutKey: { type: String, unique: true, sparse: true },
     notes: {
       type: String,

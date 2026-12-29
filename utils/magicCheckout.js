@@ -12,7 +12,7 @@ function magicItems(items, amount, coupon) {
   };
 }
 
-function delivery(details, customer) {
+function delivery(details, customer = {}) {
   const a = details?.shipping_address;
   const address = {
     type: "other", address_line_1: a?.line1, address_line_2: a?.line2 || "",
@@ -22,7 +22,7 @@ function delivery(details, customer) {
   const name = a?.name || details?.name || customer.name;
   const phone = a?.contact || details?.contact || customer.phone;
   if (!name || !phone || addressError(address)) return null;
-  return { shipping_address: address, customer_details: { name, phone, email: customer.email } };
+  return { shipping_address: address, customer_details: { name, phone, email: customer.email || details?.email || undefined } };
 }
 
 async function shipping(req, res, next) {

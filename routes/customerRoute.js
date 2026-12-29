@@ -101,6 +101,14 @@ router.delete("/customer/wishlist/remove/:productId", protectRoute, allowAccess(
 router.delete("/customer/wishlist/clear", protectRoute, allowAccess(["customer"]), wishlistController.clearWishlist);
 router.get("/customer/wishlist/check/:productId", protectRoute, allowAccess(["customer"]), wishlistController.checkWishlistProduct);
 
+// Guest endpoints never grant access to an account or order history.
+const guestCheckout = (req, res, next) => {
+  req.guestCheckout = true;
+  next();
+};
+router.post("/customer/order/guest/create", limit(5), challenge, guestCheckout, orderController.placeOrder);
+router.post("/customer/order/guest/verify-payment", limit(20), guestCheckout, orderController.verifyPaymentStatus);
+
 //order
 router.post("/customer/order/create", protectRoute, allowAccess(["customer"]), limit(5, 1, perCustomer), orderController.placeOrder)
 // router.get("/customer/order/verify-payment/:order_id", protectRoute, allowAccess(["customer"]), orderController.verifyPaymentStatus)
